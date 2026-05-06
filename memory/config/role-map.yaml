@@ -1,0 +1,90 @@
+# role-map.yaml
+# Governance config for the project's development process: maps task state → role
+# (analyst / builder / reviewer) and the paths each role may write.
+# Agents must not edit this file directly · changes go through manual review.
+# The allowed_write list here mirrors the corresponding `## allowed_write` section
+# in memory/roles/<role>.slice.md (slice is the source of truth).
+
+# ─────────────────────────────────────────
+# Task terminal states (no role active · main session only finalises)
+# ─────────────────────────────────────────
+task_terminal_states:
+  - completed
+  - aborted
+  - escalated
+
+# ─────────────────────────────────────────
+# Main-session protocol writes (allow-list bypass)
+# ─────────────────────────────────────────
+# When the main session performs protocol bookkeeping (state push, new TASK,
+# abort, archive, SESSION_LOG append), it writes these paths regardless of the
+# current role. Without this list the role gate would block the state machine.
+# Subagent permissions are still enforced separately by .opencode/agent/<name>.md.
+session_protocol_writes:
+  - "memory/tasks/*.md"
+  - "memory/SESSION_LOG.md"
+  - "docs/design/ADR-*.md"          # ADR sign-in step on the analyst→builder edge
+
+# ─────────────────────────────────────────
+# states · state → role slice mapping
+# ─────────────────────────────────────────
+states:
+  analyst:
+    slice: memory/roles/analyst.slice.md
+    subagent: false
+    subagent_reason: null
+    allowed_write:
+      - "memory/tasks/**"
+      - "memory/SESSION_LOG.md"
+      - "memory/ephemeral/**"                  # ADR drafts + extension requests
+    forbidden:
+      - "**/*.py"
+      - "docs/design/ADR-*.md"
+      - "memory/EVERGREEN.md"
+      - "memory/config/**"
+      - "memory/roles/**"
+    write_fallback: refuse_and_flag
+
+  builder:
+    slice: memory/roles/builder.slice.md
+    subagent: false
+    subagent_reason: null
+    allowed_write:
+      - "src/**"
+      - "tests/**"
+      - "demo/**"
+      - "pyproject.toml"
+      - "guard.yaml"
+      - "memory/tasks/**"
+      - "memory/SESSION_LOG.md"
+      - "memory/integrations.md"                # dependency log append
+      - "memory/code_recon.md"                  # builder recon notes append
+      - "README.md"
+      - "README.zh-CN.md"                       # bilingual README hard rule (memory/dev.md)
+      - "LICENSE"
+      - "CONTRIBUTING.md"
+      - "CODE_OF_CONDUCT.md"
+      - ".gitignore"
+      - "examples/**"
+      - "memory/ephemeral/**"                   # Phase 4.6 A draft staging
+    forbidden:
+      - "docs/design/ADR-*.md"
+      - "memory/EVERGREEN.md"
+      - "memory/config/**"
+      - "memory/roles/**"
+    write_fallback: refuse_and_flag
+
+  reviewer:
+    slice: memory/roles/reviewer.slice.md
+    subagent: true
+    subagent_reason: context_isolation
+    allowed_write:
+      - "memory/tasks/*_review.yaml"
+    forbidden:
+      - "**/*.py"
+      - "docs/**"
+      - "memory/tasks/*.md"                    # only `_review.yaml` may be written
+      - "memory/roles/**"
+      - "memory/config/**"
+      - "memory/SESSION_LOG.md"
+    write_fallback: refuse_and_flag

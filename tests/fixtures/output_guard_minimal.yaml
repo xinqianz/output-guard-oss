@@ -1,0 +1,19 @@
+name: qa-output-guard-minimal
+layers:
+  rule:
+    schema:
+      answer:
+        type: str
+        min_length: 1
+        max_length: 500
+      confidence:
+        type: float
+        ge: 0.0
+        le: 1.0
+      category:
+        type: str
+        enum: ["fact", "opinion", "unknown"]
+      tags:
+        type: list
+        required: false
+        max_length: 10

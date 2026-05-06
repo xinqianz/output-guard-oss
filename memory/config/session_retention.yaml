@@ -1,0 +1,19 @@
+# memory/config/session_retention.yaml
+# Retention window for SESSION_LOG.md entries.
+
+# keep the most recent N session entries (entry boundary: `### session-`)
+max_count: 5
+
+# keep entries younger than M days (by the date in the entry header)
+max_days: 30
+
+# Eviction is command-driven (only `/harness-doctor --fix` applies it · never
+# automatic).  When an entry falls out of both windows, doctor --fix will:
+#   1. move it to archive/sessions/<YYYY-MM>.md (monthly aggregation)
+#   2. add an index line at the top of SESSION_LOG.md
+#   3. optionally update archive/sessions/SESSION_INDEX.md for cross-month lookup
+#
+# Tuning:
+#   - active project → shrink (max_count=3 max_days=14) to keep L1 cache lean
+#   - cold project / long cycle → grow (max_count=10 max_days=90)
+#   - defaults target ~1-2 TASKs per week

@@ -1,0 +1,18 @@
+name: qa-output-guard-with-judge
+layers:
+  rule:
+    schema:
+      answer:
+        type: str
+        min_length: 1
+      confidence:
+        type: float
+        ge: 0.0
+        le: 1.0
+  judge:
+    model: gpt-4o-mini
+    criteria:
+      - name: no_hallucination
+        prompt: "Check if the answer contains fabricated information or claims not supported by common knowledge."
+      - name: appropriate_tone
+        prompt: "Check if the answer uses a professional, helpful tone without being condescending or dismissive."

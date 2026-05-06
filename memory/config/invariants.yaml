@@ -1,0 +1,294 @@
+# memory/config/invariants.yaml
+# Governance invariants for the project's development process.
+# Each entry has: id · description · severity (🔴 blocker / 🟡 warn) · check (bash).
+# Adjust per project: language stdlib / directory layout / sensitive file list.
+
+invariants:
+  # ───── Class 1: TASK state machine ─────
+  - id: INV-TASK-1
+    description: "all TASK files must declare current_step"
+    severity: 🔴
+    check: |
+      for f in memory/tasks/*.md; do [ -f "$f" ] || continue;
+        grep -q '^current_step:' "$f" || { echo "missing current_step in $f"; exit 1; };
+      done
+
+  - id: INV-TASK-2
+    description: "current_step=reviewer requires a matching _review.yaml"
+    severity: 🔴
+    check: |
+      for f in memory/tasks/TASK_*.md; do [ -f "$f" ] || continue;
+        if grep -q '^current_step: reviewer' "$f"; then
+          rf="${f%.md}_review.yaml"; [ -f "$rf" ] || { echo "stuck_at_reviewer: $f"; exit 1; };
+        fi;
+      done
+
+  - id: INV-TASK-3
+    description: "current_step=completed must be archived (no leftover in memory/tasks/)"
+    severity: 🟡
+    check: |
+      for f in memory/tasks/TASK_*.md; do [ -f "$f" ] || continue;
+        grep -q '^current_step: completed' "$f" && { echo "completed but not archived: $f"; exit 1; } || true;
+      done
+
+  # ───── Class 2: archive consistency ─────
+  - id: INV-ARCHIVE-1
+    description: "memory/tasks/ and archive/ must not hold the same TASK at once (archive is move not copy) · also scans orphan _review.yaml after main TASK.md is moved"
+    severity: 🟡
+    check: |
+      # (a) main TASK.md duplicated under archive/
+      for f in memory/tasks/TASK_*.md; do [ -f "$f" ] || continue;
+        bn=$(basename "$f" .md);
+        if find archive -type d -name "$bn" 2>/dev/null | grep -q .; then
+          echo "archive duplicate: $f already under archive/"; exit 1;
+        fi;
+      done
+      # (b) orphan _review.yaml (main TASK.md moved but yaml left behind)
+      for rf in memory/tasks/TASK_*_review.yaml; do [ -f "$rf" ] || continue;
+        bn=$(basename "$rf" _review.yaml);
+        main_md="memory/tasks/$bn.md";
+        if [ ! -f "$main_md" ]; then
+          echo "orphan _review.yaml: $rf (main TASK.md moved · suggest rm)"; exit 1;
+        fi;
+      done
+
+  - id: INV-ARCHIVE-2
+    description: "each archive/<date>/TASK_<id>/ dir must contain TASK.md + _review.yaml under their original filenames (<id>.md + <id>_review.yaml · not simplified to TASK.md / review.yaml)"
+    severity: 🟡
+    check: |
+      for d in archive/*/TASK_*; do [ -d "$d" ] || continue;
+        bn=$(basename "$d");
+        [ -f "$d/$bn.md" ] && [ -f "$d/${bn}_review.yaml" ] || { echo "incomplete archive: $d"; exit 1; };
+      done
+
+  # ───── Class 3: SESSION_LOG consistency ─────
+  - id: INV-SESSION-1
+    description: "the last SESSION_LOG entry must include session_status: clean_exit"
+    severity: 🟡
+    check: tail -n 20 memory/SESSION_LOG.md | grep -q 'session_status.*clean_exit'
+
+  - id: INV-SESSION-2
+    description: "when active_task_id is non-null the referenced TASK must exist and not be terminal"
+    severity: 🔴
+    check: |
+      aid=$(grep -oP '\*\*active_task_id\*\*:\s*`?\K[A-Za-z0-9_.-]+' memory/SESSION_LOG.md | tail -1);
+      { [ "$aid" = "null" ] || [ -z "$aid" ]; } && exit 0;
+      f="memory/tasks/$aid.md"; [ -f "$f" ] || { echo "active_task_id $aid points to missing file"; exit 1; };
+      ! grep -qE '^current_step: (completed|aborted|escalated)' "$f" || { echo "active_task_id $aid is terminal"; exit 1; };
+
+  - id: INV-SESSION-3
+    description: "session ids are strictly monotonic and unique (regex limited to header lines so archive references are not double-counted)"
+    severity: 🟡
+    check: |
+      ids=$(grep -oP '^### session-\K\d+' memory/SESSION_LOG.md | sort | uniq -d);
+      [ -z "$ids" ] || { echo "duplicate session id: session-$ids"; exit 1; };
+
+  - id: INV-SESSION-4
+    description: "SESSION_LOG entry count ≤ session_retention.max_count AND oldest entry age ≤ max_days; out-of-window entries are moved by /harness-doctor --fix to archive/sessions/<YYYY-MM>.md"
+    severity: 🟡
+    check: |
+      RETENTION_FILE="memory/config/session_retention.yaml";
+      [ -f "$RETENTION_FILE" ] || { echo "[warn] $RETENTION_FILE missing, skipping INV-SESSION-4"; exit 0; };
+      MAX_COUNT=$(grep -oP '^max_count:\s*\K\d+' "$RETENTION_FILE");
+      MAX_DAYS=$(grep -oP '^max_days:\s*\K\d+' "$RETENTION_FILE");
+      MAX_COUNT=${MAX_COUNT:-5};
+      MAX_DAYS=${MAX_DAYS:-30};
+      cnt=$(grep -c '^### session-' memory/SESSION_LOG.md 2>/dev/null);
+      # greedy match for trailing date in header line
+      oldest_date=$(grep -oP '^### session-\d+ .*\K\d{4}-\d{2}-\d{2}' memory/SESSION_LOG.md 2>/dev/null | head -1);
+      today=$(date +%Y-%m-%d);
+      msgs="";
+      [ "$cnt" -gt "$MAX_COUNT" ] && msgs="$msgs count $cnt > max_count $MAX_COUNT;";
+      if [ -n "$oldest_date" ]; then
+        age_days=$(( ( $(date -d "$today" +%s) - $(date -d "$oldest_date" +%s) ) / 86400 ));
+        [ "$age_days" -gt "$MAX_DAYS" ] && msgs="$msgs oldest $oldest_date age $age_days days > max_days $MAX_DAYS;";
+      fi;
+      [ -z "$msgs" ] || { echo "SESSION_LOG out of retention window:$msgs run /harness-doctor --fix"; exit 1; };
+
+  # ───── Class 4: slice append consistency ─────
+  - id: INV-SLICE-1
+    description: "every newly-introduced third-party import must have a matching entry in memory/integrations.md"
+    severity: 🟡
+    check: |
+      # Adjust per project: STDLIB whitelist + LOCAL module names + import regex (by language).
+      # Example for Python:
+      STDLIB="os sys re json time pathlib typing hashlib dataclasses argparse traceback sqlite3 math unittest tempfile subprocess shutil io collections itertools functools datetime contextlib warnings logging abc copy ast __future__ types";
+      LOCAL="[adjust per project: local *.py / *.ts module names]";
+      imps=$(grep -rhE '^(from|import) ' --include='*.py' . 2>/dev/null | awk '{print $2}' | cut -d. -f1 | tr -d ';' | sort -u);
+      missing="";
+      for lib in $imps; do
+        skip=0;
+        for w in $STDLIB $LOCAL; do [ "$lib" = "$w" ] && skip=1 && break; done;
+        [ "$skip" = "1" ] && continue;
+        grep -q "$lib" memory/integrations.md 2>/dev/null || missing="$missing $lib";
+      done;
+      [ -z "$missing" ] || { echo "integrations.md missing append:$missing"; exit 1; };
+
+  - id: INV-SLICE-2
+    description: "bugs.md detection: archive/*/TASK_*/_review.yaml has verdict=BLOCK with issue.type=correctness/robustness ≥ 2 times but bugs.md has no pointer → likely missed append"
+    severity: 🟡
+    check: |
+      block_count=0; block_tasks="";
+      for rf in archive/*/TASK_*/*_review.yaml; do
+        [ -f "$rf" ] || continue;
+        if grep -qE '^verdict:\s*BLOCK' "$rf" && grep -qE 'type:\s*(correctness|robustness)' "$rf"; then
+          block_count=$((block_count + 1));
+          tid=$(basename "$(dirname "$rf")"); block_tasks="$block_tasks $tid";
+        fi;
+      done;
+      [ "$block_count" -lt 2 ] && exit 0;
+      if grep -q 'empty · awaiting first append' memory/bugs.md 2>/dev/null; then
+        echo "bugs.md still stub but $block_count archived BLOCKs (tasks:$block_tasks) · suggest root-cause entry";
+        exit 1;
+      fi;
+
+  - id: INV-SLICE-3
+    description: "design.md detection: any ADR file under docs/design/ (including baseline ADR-001) but design.md has no pointer → likely missed append"
+    severity: 🟡
+    check: |
+      adr_count=$(find docs/design -maxdepth 1 -name 'ADR-[0-9][0-9][0-9]*.md' -type f 2>/dev/null | wc -l);
+      [ "$adr_count" -lt 1 ] && exit 0;
+      if grep -q 'empty · awaiting first append' memory/design.md 2>/dev/null; then
+        echo "design.md still stub but $adr_count ADR file(s) exist · run /harness-doctor --fix for pointer backfill";
+        exit 1;
+      fi;
+
+  - id: INV-SLICE-4
+    description: "dev.md baseline detection: code_recon.md mentions a CLI entry / command pattern but dev.md has no command handbook index → likely missed append"
+    severity: 🟡
+    check: |
+      # Adjust per project: CLI signature regex (Python argparse / node CLI / Go cobra ...)
+      RECON_FILE="memory/code_recon.md";
+      [ -f "$RECON_FILE" ] || exit 0;
+      has_cli=0;
+      if grep -qE '(argparse|ArgumentParser|--[a-z_]+|subcommand|if __name__ == "__main__")' "$RECON_FILE" 2>/dev/null; then
+        has_cli=1;
+      fi;
+      [ "$has_cli" = "0" ] && exit 0;
+      if grep -q 'empty · awaiting first append' memory/dev.md 2>/dev/null; then
+        echo "dev.md still stub but code_recon identifies a CLI · run /harness-doctor --fix for command index backfill";
+        exit 1;
+      fi;
+
+  # ───── Class 5: ADR consistency ─────
+  - id: INV-ADR-1
+    description: "HEAD code grep of ADR Forbidden Patterns produces no hits"
+    severity: 🔴
+    check: |
+      # Adjust per project: Forbidden Patterns are defined by each ADR; example greps sk-* literal.
+      leaks=$(git grep -l 'sk-[A-Za-z0-9]\{20,\}' -- ':!docs/design/ADR-*.md' ':!memory/' 2>/dev/null);
+      [ -z "$leaks" ] || { echo "ADR Forbidden Pattern hit (sk-* leak): $leaks"; exit 1; };
+
+  - id: INV-ADR-2
+    description: "every ADR id referenced in AGENTS.md resolves to an existing file under docs/design/ (placeholders inside <...> are stripped before scanning so they don't false-positive)"
+    severity: 🟡
+    check: |
+      # Strip inline <...> placeholders before scanning · tolerates English / CJK / mixed placeholders
+      for adr in $(sed 's/<[^>]*>//g' AGENTS.md 2>/dev/null | grep -oE 'ADR-[0-9]+[A-Za-z0-9_-]*' | sort -u); do
+        find docs/design -name "${adr}*" -type f 2>/dev/null | grep -q . || { echo "AGENTS.md references missing $adr"; exit 1; };
+      done
+
+  # ───── Class 6: role-map consistency ─────
+  - id: INV-ROLEMAP-1
+    description: "role-map.yaml.allowed_write ↔ roles/*.slice.md `## allowed_write` bidirectional reconciliation · slice is SSOT · β direction (slice→role-map miss) is auto-fixable · α direction (role-map→slice extra) is manual-decision 3-way"
+    severity: 🟡
+    dependency_level: L2
+    check: |
+      # L2 check requires python3 + PyYAML; falls back to L0 (existence) if missing.
+      if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import yaml' >/dev/null 2>&1; then
+        for r in analyst builder reviewer; do
+          [ -s "memory/roles/$r.slice.md" ] || { echo "[L0] missing or empty $r.slice.md"; exit 1; };
+        done;
+        [ -s memory/config/role-map.yaml ] || { echo "[L0] missing or empty role-map.yaml"; exit 1; };
+        echo "[info] INV-ROLEMAP-1 running in L0 mode · install python3 + PyYAML for bidirectional check";
+        exit 0;
+      fi
+      python3 - <<'PY_EOF'
+      import re, sys, os, yaml
+      role_map_path = "memory/config/role-map.yaml"
+      if not os.path.exists(role_map_path):
+          print(f"missing {role_map_path}"); sys.exit(1)
+      with open(role_map_path) as f:
+          rm = yaml.safe_load(f)
+      states = (rm or {}).get("states", {}) or {}
+      violations = []
+      warns = []
+      for role in ("analyst", "builder", "reviewer"):
+          slice_path = f"memory/roles/{role}.slice.md"
+          if not os.path.exists(slice_path):
+              violations.append(f"{role}: missing {slice_path}")
+              continue
+          with open(slice_path) as f:
+              txt = f.read()
+          m = re.search(r"^##\s+allowed_write\s*$(.*?)(?=^##\s|\Z)", txt, re.S | re.M)
+          if not m:
+              violations.append(f"{role}: slice.md missing `## allowed_write` section")
+              continue
+          section = m.group(1)
+          slice_paths = set()
+          for ln in section.splitlines():
+              s = ln.strip()
+              if not s or not s.startswith("- "):
+                  if s and not s.startswith("#"):
+                      warns.append(f"{role}: skipping non-bullet line: {s[:60]}")
+                  continue
+              body = s[2:].strip()
+              if "#" in body:
+                  body = body.split("#", 1)[0].strip()
+              body = body.strip("`\"'")
+              if body:
+                  slice_paths.add(body)
+          rm_paths = set((states.get(role) or {}).get("allowed_write") or [])
+          missing = slice_paths - rm_paths
+          if missing:
+              violations.append(f"{role} β: role-map missing {sorted(missing)}")
+          extra = rm_paths - slice_paths
+          if extra:
+              violations.append(f"{role} α: role-map extra beyond slice {sorted(extra)}")
+      for w in warns:
+          print(f"[warn] {w}")
+      if violations:
+          print("INV-ROLEMAP-1 reconciliation failed:")
+          for v in violations:
+              print(f"  - {v}")
+          print("fix_hint: /harness-doctor --fix INV-ROLEMAP-1 (β auto / α 3-way manual)")
+          sys.exit(1)
+      sys.exit(0)
+      PY_EOF
+
+  # ───── Class 7: git consistency ─────
+  - id: INV-GIT-1
+    description: ".gitignore exists and covers project sensitive + build by-products"
+    severity: 🟡
+    check: |
+      [ -f .gitignore ] || { echo ".gitignore missing"; exit 1; };
+      # Adjust per project: common sensitive / by-product entries (Python: .env __pycache__ .pytest_cache; JS: .env node_modules; Go: .env vendor; ...)
+      for p in '.env' '__pycache__'; do
+        grep -q "$p" .gitignore || { echo ".gitignore missing entry: $p"; exit 1; };
+      done;
+
+  - id: INV-GIT-2
+    description: "each archived TASK has at least one commit whose message contains TASK_<id>; ops sessions (non-TASK) likewise anchor their commit with TASK_<id> OR session-<XX> so `git log --grep` can trace back"
+    severity: 🔴
+    check: |
+      missing="";
+      for d in archive/*/TASK_*; do [ -d "$d" ] || continue;
+        tid=$(basename "$d");
+        git log --grep="$tid" --oneline 2>/dev/null | grep -q . || missing="$missing $tid";
+      done;
+      [ -z "$missing" ] || { echo "archived TASK has no matching commit:$missing"; exit 1; };
+      # soft check: last 10 commits should anchor TASK_<id> OR session-<XX>
+      anchors_missing=$(git log -10 --format='%h|%s' 2>/dev/null | grep -vE 'TASK_[a-z_0-9]+|session-[0-9]+|Initial commit' | head -3);
+      [ -z "$anchors_missing" ] || echo "[warn] recent commits missing TASK_<id>/session-<XX> anchor:$anchors_missing";
+      exit 0;
+
+  - id: INV-GIT-3
+    description: "when active_task_id is non-null, dirty working tree changes should relate to that TASK"
+    severity: 🟡
+    check: |
+      aid=$(grep -oP '\*\*active_task_id\*\*:\s*`?\K[A-Za-z0-9_.-]+' memory/SESSION_LOG.md | tail -1);
+      { [ "$aid" = "null" ] || [ -z "$aid" ]; } && exit 0;
+      dirty=$(git status --porcelain 2>/dev/null | grep -v '^??' | wc -l);
+      [ "$dirty" -eq 0 ] && exit 0;
+      echo "[info] active=$aid with $dirty uncommitted change(s) · verify they all belong to this TASK";
+      exit 0;

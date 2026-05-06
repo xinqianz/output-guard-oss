@@ -1,0 +1,58 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "output-guard"
+version = "0.1.0.dev0"
+description = "Production governance gate for LLM / agent structured outputs."
+readme = "README.md"
+requires-python = ">=3.10"
+license = { file = "LICENSE" }
+authors = [{ name = "output-guard contributors" }]
+keywords = ["llm", "agent", "validation", "governance", "pydantic"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "pydantic>=2.0",
+    "PyYAML>=6.0",
+    "typer>=0.9",
+]
+
+[project.scripts]
+output-guard = "output_guard.cli.main:app"
+
+[project.optional-dependencies]
+judge = [
+    "openai>=1.0",
+]
+dev = [
+    "pytest>=7.0",
+    "pytest-asyncio>=0.21",
+    "ruff>=0.1",
+    "openai>=1.0",
+    "python-dotenv>=1.0",
+]
+
+[project.urls]
+Homepage = "https://github.com/xinqianz/output-guard-oss"
+Issues = "https://github.com/xinqianz/output-guard-oss/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/output_guard"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
